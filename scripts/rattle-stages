@@ -1,0 +1,72 @@
+#!/bin/bash
+# Runs the stages of Rattle's rattle/bootstrap.sh one at a time, so that a build can stop and go on later, as it
+# has to on machines that run for a few hours at a time, such as GitHub's free runners.
+#   rattle-stages CHECKOUT
+#
+# Each stage runs the same steps as bootstrap.sh (from bootstrap/steps.sh), in the same order and with the same
+# antt cache, and a finished stage is written in build/stages-done. Stage 1, the long one, goes on from where it
+# stopped, as reference/stage0/stage0.sh does when its WORK folder is kept. A later stage that was cut off starts
+# again from nothing. When stage 5 is done it checks that stages 4 and 5 are equal, byte for byte, and installs
+# build/rattle, as bootstrap.sh does, printing the same last lines.
+set -euo pipefail
+checkout=$(realpath "${1:?usage: rattle-stages CHECKOUT}")
+cd "$checkout/rattle"
+source bootstrap/steps.sh
+
+record=build/stages-done
+finished() { grep -qsx "$1" "$record"; }
+mark() { echo "$1" >> "$record"; echo "Stage $1 is done ($(date -u +%H:%M:%S) UTC)."; }
+fresh() { rm -rf "build/stage$1"; mkdir -p "build/stage$1"; }
+
+if ! finished 0; then
+  rm -rf build/stage{1..5} build/rattle "$record"
+  mkdir -p build/stage{1..5}
+fi
+# antt trusts its cache, and two builds that share one overwrite each other's modules.
+export ANTT_CACHE_DIR=$PWD/build/stage1/antt-cache
+
+if ! finished 0; then
+  echo "Stage 0"
+  build_antt
+  generate_sources
+  bootstrap/mounts/generate.sh
+  mark 0
+fi
+
+if ! finished 1; then
+  echo "Stage 1"
+  mkdir -p build/stage1
+  compile_with_antt build/stage1/bootstrap
+  mark 1
+fi
+
+if ! finished 2; then
+  echo "Stage 2"
+  fresh 2
+  compile_with_prover build/stage1/bootstrap build/stage2
+  build_image
+  link build/stage1/bootstrap build/stage2 rattle --image $image
+  mark 2
+fi
+
+if ! finished 3; then
+  echo "Stage 3"
+  fresh 3
+  optimize build/stage2/rattle build/stage3
+  link build/stage2/rattle build/stage3 rattle --image $image
+  mark 3
+fi
+
+for stage in 4 5; do
+  finished $stage && continue
+  echo "Stage $stage"
+  fresh $stage
+  optimize build/stage$((stage - 1))/rattle build/stage$stage -O3 --profile compiler/cli/rattle/profile.txt
+  link build/stage$((stage - 1))/rattle build/stage$stage rattle --image $image
+  mark $stage
+done
+
+diff --recursive --brief build/stage4 build/stage5
+install build/stage5/rattle build/rattle
+echo "Stages 4 and 5 are equal. The compiler is build/rattle, and no theorem covers it."
+sha256sum build/rattle

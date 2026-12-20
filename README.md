@@ -37,9 +37,24 @@ Rattle's README asks for these, and `check-host` checks them:
 | Time | 4 to 6 hours on 12 cores | |
 | Disk | about 10 GB (100 GB to run its tests) | about 10 GB |
 
-Most laptops have too little memory to build it. **The easy route is a GitHub Codespace with 16 cores (64 GiB)**, below. Codespaces are billed by the hour, so check GitHub's pricing and stop it when you're done.
+Most laptops have too little memory to build it. Two routes need no machine of your own:
+
+- **For free, on GitHub Actions** ([below](#for-free-on-github-actions)): slow (about a day) but costs nothing on a public repository.
+- **In a GitHub Codespace with 16 cores (64 GiB)**: done in an afternoon, but billed by the hour beyond the free allowance, so check GitHub's pricing and stop it when you're done.
 
 On Windows, keep the sources inside Docker or WSL and not on a Windows drive: some of Rattle's paths, such as `con.rs`, are reserved names there and can't be checked out.
+
+## For free, on GitHub Actions
+
+GitHub's free runners have 4 cores and 16 GB and stop after six hours, which is too little for the bootstrap in one
+go. The **compiler** workflow runs it as a chain of up to ten legs instead. `rattle-stages` runs `bootstrap.sh`'s own
+steps one stage at a time; each leg saves the build folder, and the next one picks up from it. Stage 1, the
+longest, continues from where it stopped, as Rattle's `stage0.sh` is built to do. When stages 4 and 5 match byte for byte, the
+last job proves and runs `tests/programs/cat` with the new compiler in a fresh checkout. Then it publishes the
+compiler with a build provenance attestation.
+
+To run it: fork this repository (public forks get free minutes), open **Actions → compiler → Run workflow**, and
+come back in a day. The saved state stays inside that run, and nothing but the compiler is published.
 
 ## In a GitHub Codespace
 
@@ -89,6 +104,7 @@ Then run `rattle-bootstrap` the same way. On Docker Desktop, raise its memory li
   - `rattle-bootstrap [--force] [REF]` clones Rattle at `REF` (default `main`), runs `bootstrap.sh`, and logs with timestamps to `~/src/bootstrap-DATE.log`.
   - `rattle-try` runs the getting-started commands from Rattle's README: it proves and runs `tests/programs/cat`, runs a crate's tests, and builds `bank` without proofs.
   - `rattle-release [--dry-run]` publishes a compiler that `rattle-bootstrap` built, as above.
+  - `rattle-stages CHECKOUT` runs the bootstrap a stage at a time and can be stopped and restarted, as the compiler workflow does.
   - `build-antt CHECKOUT` and `package-antt CHECKOUT OUTDIR` build and pack antt as the release workflow does.
 
 ## What has been tested
@@ -104,6 +120,10 @@ On a 4-core laptop with 16 GiB, where Docker had 7.6 GiB:
 - `rattle-release --dry-run`, with a stand-in for the compiler, packs the release and collects its notices.
   Rattle's own `notices.sh` fails today because `serde_core` 1.0.229 has been yanked from crates.io since the
   release; `rattle-release` then reruns it from antt's lock file, which Cargo accepts for a yanked version.
+
+- `rattle-stages` runs stage 0, then starts stage 1, which checks the backend's proof (7 declarations admitted, 0
+  rejected) and begins parsing. Stopped by a timeout and started again, it reuses the proof from antt's cache and
+  goes on with the next batch instead of starting over.
 
 The full bootstrap (stages 1 to 5) has **not** been run here, since it needs 32 GiB. If you run it, please open an issue with your machine, the time it took and the end of the log, and I'll add it to this list.
 

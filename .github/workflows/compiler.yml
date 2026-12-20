@@ -1,0 +1,208 @@
+name: compiler
+
+# Builds the Rattle compiler on GitHub's free runners and publishes it, with a build provenance attestation.
+# Rattle's bootstrap takes four to six hours on 12 cores and 32 GiB; a free runner has 4 cores and 16 GB and
+# runs for at most six hours. So it runs as a chain of legs (compiler-step.yml), each going on from where the
+# last stopped, and costs nothing on a public repository. Run it from the Actions tab; expect a day or so.
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'Branch, tag or commit of anthropics/rattle'
+        default: main
+        required: true
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+concurrency:
+  group: compiler
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      commit: ${{ steps.resolve.outputs.commit }}
+      skip: ${{ steps.resolve.outputs.skip }}
+    steps:
+      - id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ inputs.ref }}
+        run: |
+          git clone --quiet --filter=blob:none --no-checkout https://github.com/anthropics/rattle rattle
+          commit=$(git -C rattle rev-parse --verify "$REF^{commit}" 2>/dev/null || git -C rattle rev-parse --verify "origin/$REF")
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          if gh release view "rattle-${commit:0:9}" -R "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            echo "rattle-${commit:0:9} is already released." >> "$GITHUB_STEP_SUMMARY"
+            echo "skip=yes" >> "$GITHUB_OUTPUT"
+          else
+            echo "Building the compiler of anthropics/rattle@${commit:0:9}." >> "$GITHUB_STEP_SUMMARY"
+            echo "skip=no" >> "$GITHUB_OUTPUT"
+          fi
+
+  leg1:
+    needs: prepare
+    if: needs.prepare.outputs.skip == 'no'
+    uses: ./.github/workflows/compiler-step.yml
+    with:
+      leg: '1'
+      restore: ''
+      commit: ${{ needs.prepare.outputs.commit }}
+
+  leg2:
+    needs: [prepare, leg1]
+    if: needs.leg1.outputs.finished == 'no'
+    uses: ./.github/workflows/compiler-step.yml
+    with:
+      leg: '2'
+      restore: 'state-1'
+      commit: ${{ needs.prepare.outputs.commit }}
+
+  leg3:
+    needs: [prepare, leg2]
+    if: needs.leg2.outputs.finished == 'no'
+    uses: ./.github/workflows/compiler-step.yml
+    with:
+      leg: '3'
+      restore: 'state-2'
+      commit: ${{ needs.prepare.outputs.commit }}
+
+  leg4:
+    needs: [prepare, leg3]
+    if: needs.leg3.outputs.finished == 'no'
+    uses: ./.github/workflows/compiler-step.yml
+    with:
+      leg: '4'
+      restore: 'state-3'
+      commit: ${{ needs.prepare.outputs.commit }}
+
+  leg5:
+    needs: [prepare, leg4]
+    if: needs.leg4.outputs.finished == 'no'
+    uses: ./.github/workflows/compiler-step.yml
+    with:
+      leg: '5'
+      restore: 'state-4'
+      commit: ${{ needs.prepare.outputs.commit }}
+
+  leg6:
+    needs: [prepare, leg5]
+    if: needs.leg5.outputs.finished == 'no'
+    uses: ./.github/workflows/compiler-step.yml
+    with:
+      leg: '6'
+      restore: 'state-5'
+      commit: ${{ needs.prepare.outputs.commit }}
+
+  leg7:
+    needs: [prepare, leg6]
+    if: needs.leg6.outputs.finished == 'no'
+    uses: ./.github/workflows/compiler-step.yml
+    with:
+      leg: '7'
+      restore: 'state-6'
+      commit: ${{ needs.prepare.outputs.commit }}
+
+  leg8:
+    needs: [prepare, leg7]
+    if: needs.leg7.outputs.finished == 'no'
+    uses: ./.github/workflows/compiler-step.yml
+    with:
+      leg: '8'
+      restore: 'state-7'
+      commit: ${{ needs.prepare.outputs.commit }}
+
+  leg9:
+    needs: [prepare, leg8]
+    if: needs.leg8.outputs.finished == 'no'
+    uses: ./.github/workflows/compiler-step.yml
+    with:
+      leg: '9'
+      restore: 'state-8'
+      commit: ${{ needs.prepare.outputs.commit }}
+
+  leg10:
+    needs: [prepare, leg9]
+    if: needs.leg9.outputs.finished == 'no'
+    uses: ./.github/workflows/compiler-step.yml
+    with:
+      leg: '10'
+      restore: 'state-9'
+      commit: ${{ needs.prepare.outputs.commit }}
+
+  release:
+    needs: [prepare, leg1, leg2, leg3, leg4, leg5, leg6, leg7, leg8, leg9, leg10]
+    if: always() && contains(needs.*.outputs.finished, 'yes')
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: release
+          path: dist
+
+      - name: Make room, and add swap
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          sudo swapoff -a || true
+          sudo fallocate -l 16G /swap.rattle && sudo chmod 600 /swap.rattle && sudo mkswap /swap.rattle && sudo swapon /swap.rattle
+
+      - name: Check the sum, and that the build log says stages 4 and 5 matched
+        run: |
+          cd dist
+          sha256sum -c rattle-*.tar.gz.sha256
+          tar -xzf rattle-*-x86_64-linux.tar.gz
+          sum=$(sha256sum rattle-*-x86_64-linux/rattle | cut -d ' ' -f 1)
+          grep -q "Stages 4 and 5 are equal" bootstrap-ci.log
+          grep -q "$sum" bootstrap-ci.log
+          echo "SUM=$sum" >> "$GITHUB_ENV"
+
+      - name: Prove and run a program with it, in a fresh checkout
+        env:
+          COMMIT: ${{ needs.prepare.outputs.commit }}
+        run: |
+          docker build -t rattle-dev .
+          git clone --quiet --filter=blob:none https://github.com/anthropics/rattle "$RUNNER_TEMP/rattle"
+          git -C "$RUNNER_TEMP/rattle" checkout --quiet --detach "$COMMIT"
+          install -D -m 755 dist/rattle-*-x86_64-linux/rattle "$RUNNER_TEMP/rattle/rattle/build/rattle"
+          sudo chmod -R a+rwX "$RUNNER_TEMP/rattle"
+          docker run --rm -v "$RUNNER_TEMP/rattle:/home/rattle/src/rattle" rattle-dev bash -c '
+            set -euo pipefail
+            git config --global --add safe.directory /home/rattle/src/rattle
+            cd ~/src/rattle/rattle
+            out=$(echo hello | bazel run //tests/programs/cat)
+            echo "$out"
+            [ "$out" = hello ] || { echo "cat printed something else"; exit 1; }'
+          echo "The compiler proved tests/programs/cat and ran it." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Attest
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: dist/rattle-*-x86_64-linux.tar.gz
+
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ needs.prepare.outputs.commit }}
+        run: |
+          cd dist
+          short=${COMMIT:0:9}
+          {
+            cat notes.md
+            echo
+            echo "Built in [this workflow run]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID), as a chain of"
+            echo "free runners that each went on from where the last stopped. Before release, it proved and ran"
+            echo "\`tests/programs/cat\` in a fresh checkout. To check that this workflow built it:"
+            echo
+            echo '```sh'
+            echo "gh attestation verify rattle-$short-x86_64-linux.tar.gz -R $GITHUB_REPOSITORY"
+            echo '```'
+          } > release-notes.md
+          gh release create "rattle-$short" "rattle-$short-x86_64-linux.tar.gz" "rattle-$short-x86_64-linux.tar.gz.sha256" \
+            bootstrap-ci.log --title "rattle $short" --notes-file release-notes.md
