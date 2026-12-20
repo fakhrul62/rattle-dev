@@ -1,0 +1,21 @@
+#!/bin/bash
+# Proves and runs Rattle's first examples, from rattle/README.md, once rattle-bootstrap has built it.
+set -euo pipefail
+cd "$HOME/src/rattle/rattle"
+[ -x build/rattle ] || { echo "No compiler yet. Run rattle-bootstrap first." >&2; exit 1; }
+
+echo "== Proving tests/programs/cat (copies its input) and running it. The first build checks the logic and"
+echo "   the standard library, which takes about 5 minutes on 12 cores."
+echo hello | bazel run //tests/programs/cat
+
+echo "== Running a crate's #[test] functions"
+bazel test //tests/runner/stack:stack_test
+
+echo "== Building without proofs: tests/first_programs/bank"
+bazel build --output_groups=code //library/{core,os,access,heap,global,alloc,std}
+build/rattle build --unproved --crate-name bank --output build/bank \
+    --library-crates core,os,access,heap,global,alloc,std \
+    $(for c in core os access heap global alloc std; do echo $c=bazel-bin/library/$c/$c.rti; done) \
+    bank=tests/first_programs/bank/src/main.rt,core,std
+build/bank
+echo "Done. Read rattle/docs/GUIDE.md next."

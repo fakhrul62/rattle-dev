@@ -1,0 +1,64 @@
+#!/bin/bash
+# Says whether this machine can build or use Rattle, by the requirements in rattle/README.md.
+#   check-host          check for building the compiler from source
+#   check-host --use    check for using a compiler that is already built
+# Exits 1 if a requirement for that is missing.
+set -uo pipefail
+
+mode=build
+[ "${1:-}" = --use ] && mode=use
+
+need_mem=32 need_disk=10 want_cores=12
+[ $mode = use ] && need_mem=16
+
+bad=0 warn=0
+ok()   { printf '  ok    %s\n' "$*"; }
+fail() { printf '  FAIL  %s\n' "$*"; bad=1; }
+note() { printf '  warn  %s\n' "$*"; warn=1; }
+
+echo "Checking for: $([ $mode = build ] && echo 'building Rattle from source' || echo 'using a built Rattle')"
+
+arch=$(uname -m)
+[ "$(uname -s)" = Linux ] && [ "$arch" = x86_64 ] && ok "x86-64 Linux" || fail "Rattle supports only x86-64 Linux (this is $(uname -s) $arch)"
+
+if grep -qw avx2 /proc/cpuinfo 2>/dev/null; then ok "AVX2"; else fail "the processor lacks AVX2"; fi
+
+# Inside a container, the cgroup limit is what counts.
+mem_kib=$(awk '/MemTotal/ { print $2 }' /proc/meminfo)
+limit=$(cat /sys/fs/cgroup/memory.max 2>/dev/null || cat /sys/fs/cgroup/memory/memory.limit_in_bytes 2>/dev/null || echo max)
+if [[ "$limit" =~ ^[0-9]+$ ]] && [ "$((limit / 1024))" -lt "$mem_kib" ]; then mem_kib=$((limit / 1024)); fi
+mem_gib=$((mem_kib / 1024 / 1024))
+# MemTotal is a little under the installed amount, so allow 5%.
+if [ "$mem_kib" -ge $((need_mem * 1024 * 1024 * 95 / 100)) ]; then ok "memory: ${mem_gib} GiB"
+else fail "memory: ${mem_gib} GiB, and $mode needs ${need_mem} GiB"; fi
+
+cores=$(nproc)
+if [ "$mode" = build ] && [ "$cores" -lt $want_cores ]; then
+  note "cores: $cores. The 4 to 6 hours in the README are for $want_cores, so expect about $((6 * want_cores / cores)) hours or more"
+else ok "cores: $cores"; fi
+
+disk_gib=$(($(df -Pk . | awk 'NR == 2 { print $4 }') / 1024 / 1024))
+if [ "$disk_gib" -ge $need_disk ]; then ok "free disk here: ${disk_gib} GiB"
+else fail "free disk here: ${disk_gib} GiB, and Rattle needs about ${need_disk} GiB (100 GiB to run its tests)"; fi
+
+if [ "${BASH_VERSINFO[0]}" -gt 4 ] || { [ "${BASH_VERSINFO[0]}" -eq 4 ] && [ "${BASH_VERSINFO[1]}" -ge 4 ]; }; then ok "bash $BASH_VERSION"
+else fail "bash $BASH_VERSION, and the bootstrap needs 4.4 or later"; fi
+
+cu=$(env --version 2>/dev/null | awk 'NR == 1 { print $NF }')
+if [ -n "$cu" ] && printf '8.31\n%s\n' "$cu" | sort -V -C; then ok "coreutils $cu"
+else fail "GNU coreutils 8.31 or later (found: ${cu:-none})"; fi
+
+for tool in gcc git bazel; do
+  command -v $tool > /dev/null && ok "$tool" || fail "$tool is not on PATH"
+done
+if [ $mode = build ]; then
+  command -v rustup > /dev/null && ok "rustup" || fail "rustup is not on PATH"
+fi
+
+echo
+if [ $bad = 1 ]; then
+  echo "This machine can't $([ $mode = build ] && echo 'build Rattle' || echo 'use Rattle') as it is."
+  [ $mode = build ] && echo "A 16-core GitHub Codespace has 64 GiB, and can build it: see the README's section on Codespaces."
+  exit 1
+fi
+echo "Ready$([ $warn = 1 ] && echo ', with the warnings above')."

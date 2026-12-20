@@ -1,0 +1,39 @@
+#!/bin/bash
+# Fetches Rattle and builds its compiler, as rattle/README.md describes. Takes hours.
+#   rattle-bootstrap [--force] [REF]
+# REF is a branch, tag or commit of anthropics/rattle (default: main). --force skips the host check.
+# The checkout goes in ~/src/rattle, and the log in ~/src/bootstrap-DATE.log.
+set -euo pipefail
+
+force=no
+[ "${1:-}" = --force ] && { force=yes; shift; }
+ref=${1:-main}
+src=$HOME/src/rattle
+
+[ $force = yes ] || check-host || { echo "Run with --force to try anyway."; exit 1; }
+
+if [ ! -d "$src/.git" ]; then
+  mkdir -p "$HOME/src"
+  git clone --filter=blob:none https://github.com/anthropics/rattle "$src"
+fi
+git -C "$src" fetch --quiet origin "$ref"
+git -C "$src" checkout --quiet --detach FETCH_HEAD
+echo "Building Rattle at $(git -C "$src" log -1 --format='%h %s')"
+
+if [ -x "$src/rattle/build/rattle" ]; then
+  echo "$src/rattle/build/rattle exists already. Delete it to build again from scratch."
+  exit 0
+fi
+
+log=$HOME/src/bootstrap-$(date +%Y%m%d-%H%M%S).log
+echo "Logging to $log. A healthy run can be silent for an hour."
+cd "$src/antt" && rustup target add x86_64-unknown-linux-musl
+cd "$src/rattle"
+start=$(date +%s)
+if ./bootstrap.sh 2>&1 | while IFS= read -r line; do printf '[%s] %s\n' "$(date +%H:%M:%S)" "$line"; done | tee "$log"; then
+  echo "Built $src/rattle/build/rattle in $((($(date +%s) - start) / 60)) minutes."
+  echo "Try it: rattle-try"
+else
+  echo "The bootstrap failed after $((($(date +%s) - start) / 60)) minutes. See $log." >&2
+  exit 1
+fi

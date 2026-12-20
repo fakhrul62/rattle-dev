@@ -1,0 +1,27 @@
+{
+  "name": "Rattle",
+  "build": {
+    "dockerfile": "../Dockerfile",
+    "context": ".."
+  },
+  "remoteUser": "rattle",
+  // Building Rattle needs 32 GiB of memory. On GitHub Codespaces, pick the 16-core machine (64 GiB);
+  // the 8-core one has exactly 32 GiB, which leaves little room.
+  "hostRequirements": {
+    "cpus": 16,
+    "memory": "32gb",
+    "storage": "64gb"
+  },
+  "mounts": [
+    "source=rattle-dev-src,target=/home/rattle/src,type=volume",
+    "source=rattle-dev-cache,target=/home/rattle/.cache,type=volume"
+  ],
+  "postCreateCommand": "sudo chown rattle:rattle /home/rattle/src /home/rattle/.cache && check-host || true",
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "BazelBuild.vscode-bazel"
+      ]
+    }
+  }
+}

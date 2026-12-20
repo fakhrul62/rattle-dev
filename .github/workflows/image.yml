@@ -1,0 +1,40 @@
+name: image
+
+# Builds the image and checks its tools. Building Rattle itself needs 32 GiB of memory, more than
+# GitHub's standard runners have, so this workflow doesn't try.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: rattle-dev:ci
+      - name: Check the tools
+        run: |
+          docker run --rm rattle-dev:ci bash -c 'rustc --version && rustup target list --installed | grep musl && gcc --version | head -1 && git --version'
+          docker run --rm rattle-dev:ci bash -c 'check-host --use || true'
+      - name: Bazel resolves the version that Rattle pins
+        run: |
+          git clone --depth 1 https://github.com/anthropics/rattle /tmp/rattle
+          docker run --rm -v /tmp/rattle:/src:ro -w /src/rattle rattle-dev:ci bazel --version
+      - name: Push to GitHub Packages
+        if: github.event_name != 'pull_request'
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          image=ghcr.io/${GITHUB_REPOSITORY,,}
+          docker tag rattle-dev:ci "$image:latest"
+          docker push "$image:latest"
