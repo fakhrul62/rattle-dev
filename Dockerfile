@@ -38,6 +38,7 @@ RUN curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-to
  && rustup default "${RUST_TOOLCHAIN}"
 
 COPY --chown=rattle:rattle scripts/ /home/rattle/bin/
+RUN chmod 755 /home/rattle/bin/*
 ENV PATH=/home/rattle/bin:$PATH
 
 CMD ["bash"]

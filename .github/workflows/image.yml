@@ -26,7 +26,12 @@ jobs:
       - name: Check the tools
         run: |
           docker run --rm rattle-dev:ci bash -c 'rustc --version && rustup target list --installed | grep musl && gcc --version | head -1 && git --version'
-          docker run --rm rattle-dev:ci bash -c 'check-host --use || true'
+          # A runner has 16 GiB, so the check must run and say no (1), not fail to run (126, 127).
+          status=0; docker run --rm rattle-dev:ci check-host --use || status=$?
+          test "$status" -le 1
+          for s in check-host rattle-bootstrap rattle-try rattle-release build-antt package-antt; do
+            docker run --rm rattle-dev:ci bash -c "test -x \$(command -v $s)"
+          done
       - name: Bazel resolves the version that Rattle pins
         run: |
           git clone --depth 1 https://github.com/anthropics/rattle /tmp/rattle
