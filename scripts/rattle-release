@@ -1,0 +1,90 @@
+#!/bin/bash
+# After rattle-bootstrap, publishes build/rattle as a GitHub release of this repository, with its notices
+# and its SHA-256. Run it in the Codespace that built it.
+#   rattle-release [--dry-run]
+# It doesn't publish build/checked.tar.gz or any cache: Rattle's README asks that caches not be shared,
+# since a check does not defend against forged ones.
+set -euo pipefail
+dry=no
+[ "${1:-}" = --dry-run ] && dry=yes
+src=$HOME/src/rattle
+cd "$src/rattle"
+[ -x build/rattle ] || { echo "No build/rattle. Run rattle-bootstrap first." >&2; exit 1; }
+
+commit=$(git -C "$src" rev-parse HEAD)
+short=${commit:0:9}
+git -C "$src" diff --quiet HEAD || { echo "The checkout has local changes, so the build is not of $short." >&2; exit 1; }
+sum=$(sha256sum build/rattle | cut -d ' ' -f 1)
+log=$(ls -t "$HOME"/src/bootstrap-*.log 2>/dev/null | head -1 || true)
+if [ -n "$log" ]; then
+  grep -q "Stages 4 and 5 are equal" "$log" || { echo "$log doesn't say that stages 4 and 5 matched." >&2; exit 1; }
+  grep -q "$sum" "$log" || { echo "build/rattle's SHA-256 is not the one that $log printed." >&2; exit 1; }
+fi
+
+echo "Collecting the notices that must go with the binary (bootstrap/notices.sh)"
+if ! bootstrap/notices.sh; then
+  # notices.sh resolves each crate afresh, without a lock file, and Cargo won't pick a version that has been
+  # yanked since. Cargo does take a yanked version that a lock file names, so run a copy that starts each
+  # scratch package from antt's lock file, which names the versions that were linked.
+  echo "notices.sh failed. Retrying with antt's lock file, in case a crate has been yanked since the release."
+  patched=$(mktemp --suffix=.sh)
+  sed 's|rm -f "\$work/fetch/Cargo.lock"|cp "$rattle/../antt/Cargo.lock" "$work/fetch/Cargo.lock"|' bootstrap/notices.sh > "$patched"
+  grep -q 'antt/Cargo.lock" "$work/fetch/Cargo.lock"' "$patched" || { echo "notices.sh has changed; patch it by hand." >&2; exit 1; }
+  # It finds the repository from its own path, so it has to run from bootstrap/.
+  install -m 755 "$patched" bootstrap/.notices-locked.sh
+  trap 'rm -f bootstrap/.notices-locked.sh' EXIT
+  bootstrap/.notices-locked.sh
+fi
+
+name=rattle-$short-x86_64-linux
+out=$HOME/src/release
+stage=$(mktemp -d)/$name
+rm -rf "$out" && mkdir -p "$out" "$stage"
+install -m 755 build/rattle "$stage/rattle"
+cp -r build/notices "$stage/notices"
+cp "$src/LICENSE" "$src/NOTICE" "$stage/"
+cat > "$stage/README.md" <<README
+# rattle $short (unofficial build)
+
+The Rattle compiler, bootstrapped from [anthropics/rattle@$short](https://github.com/anthropics/rattle/commit/$commit)
+by rattle-dev's \`rattle-bootstrap\`. Unofficial: not made or endorsed by Anthropic. Rattle is a research preview,
+not security audited. As its README says, no theorem covers the \`rattle\` executable itself.
+
+SHA-256 of \`rattle\`: \`$sum\`. The bootstrap builds the compiler twice at the end and checks that the two
+builds match byte for byte, so a bootstrap of the same commit anywhere should print this same sum.
+
+Put it at \`rattle/build/rattle\` in a checkout of that commit, as \`rattle/BUILD.bazel\` says, or let
+\`install-rattle.sh\` do it. \`notices/\` holds what \`bootstrap/notices.sh\` collects for it.
+README
+tar -C "$(dirname "$stage")" --sort=name --owner=0 --group=0 --numeric-owner -czf "$out/$name.tar.gz" "$name"
+(cd "$out" && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256")
+echo "Packed $out/$name.tar.gz"
+
+machine="$(nproc) cores, $(awk '/MemTotal/ { printf "%d GiB", $2 / 1048576 }' /proc/meminfo)"
+cat > "$out/notes.md" <<NOTES
+The Rattle compiler, bootstrapped from [anthropics/rattle@$short](https://github.com/anthropics/rattle/commit/$commit)
+on $machine. **Unofficial**: not made or endorsed by Anthropic. Rattle is a research preview, not security audited.
+
+SHA-256 of the \`rattle\` executable: \`$sum\`
+
+## Install
+
+\`\`\`sh
+curl -fsSL https://raw.githubusercontent.com/fakhrul62/rattle-dev/main/install-rattle.sh | sh
+\`\`\`
+
+This clones anthropics/rattle at $short into \`~/src/rattle\`, checks the download's SHA-256, and puts the compiler
+at \`rattle/build/rattle\`. Then try \`echo hello | bazel run //tests/programs/cat\` in \`~/src/rattle/rattle\`.
+
+## Check it yourself
+
+Rattle's bootstrap ends by building the compiler twice and checking that the two match byte for byte. Run
+\`./bootstrap.sh\` at $short on any machine with 32 GiB, and it prints \`$sum\` if this binary is what that
+source makes. No proof cache is included: Rattle asks that caches not be shared.
+NOTES
+
+if [ $dry = yes ]; then echo "Dry run: not publishing. See $out."; exit 0; fi
+repo=${RATTLE_RELEASE_REPO:-$(git -C "$(dirname "$(realpath "$0")")" remote get-url origin 2>/dev/null | sed -E 's#.*github.com[:/]([^/]+/[^/.]+).*#\1#' || true)}
+repo=${repo:-fakhrul62/rattle-dev}
+gh release create "rattle-$short" "$out/$name.tar.gz" "$out/$name.tar.gz.sha256" -R "$repo" \
+  --title "rattle $short" --notes-file "$out/notes.md"

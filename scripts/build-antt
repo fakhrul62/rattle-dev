@@ -1,0 +1,15 @@
+#!/bin/bash
+# Builds antt and antt-core from a Rattle checkout exactly as Rattle's bootstrap builds antt (its stage 0):
+# static, for x86_64-unknown-linux-musl, with the bootstrap's allocator in place of mimalloc.
+#   build-antt CHECKOUT
+# The binaries go in CHECKOUT/rattle/build/cargo/x86_64-unknown-linux-musl/release/. Takes about 30 minutes on
+# 4 cores, and AnTT's README asks for 9 GiB of memory.
+set -euo pipefail
+checkout=$(realpath "${1:?usage: build-antt CHECKOUT}")
+cd "$checkout/rattle"
+source bootstrap/steps.sh
+build_antt
+env -C ../antt cargo build --release --package antt-core --target $musl \
+  --config "resolver.lockfile-path='$PWD/build/cargo/antt/Cargo.lock'" \
+  --config "patch.crates-io.mimalloc.path='$PWD/bootstrap/image/for-antt'"
+ls -la "build/cargo/$musl/release/antt" "build/cargo/$musl/release/antt-core"

@@ -1,0 +1,107 @@
+name: antt release
+
+# Builds antt and antt-core from a commit of anthropics/rattle, as Rattle's bootstrap builds antt, tests them,
+# and publishes them as a release with a build provenance attestation. Run it from the Actions tab.
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'Branch, tag or commit of anthropics/rattle'
+        default: main
+        required: true
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the image
+        run: docker build -t rattle-dev .
+
+      - name: Fetch anthropics/rattle
+        run: |
+          git clone --filter=blob:none https://github.com/anthropics/rattle "$RUNNER_TEMP/rattle"
+          git -C "$RUNNER_TEMP/rattle" checkout --detach "${{ inputs.ref }}"
+          commit=$(git -C "$RUNNER_TEMP/rattle" rev-parse HEAD)
+          echo "COMMIT=$commit" >> "$GITHUB_ENV"
+          echo "TAG=antt-${commit:0:9}" >> "$GITHUB_ENV"
+          if gh release view "antt-${commit:0:9}" > /dev/null 2>&1; then
+            echo "antt-${commit:0:9} is already released." >> "$GITHUB_STEP_SUMMARY"
+            echo "SKIP=yes" >> "$GITHUB_ENV"
+          fi
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - name: Build antt and antt-core
+        if: env.SKIP != 'yes'
+        run: |
+          sudo chmod -R a+rwX "$RUNNER_TEMP/rattle"
+          docker run --rm -v "$RUNNER_TEMP/rattle:/work/rattle" rattle-dev bash -c \
+            'git config --global --add safe.directory /work/rattle && build-antt /work/rattle'
+
+      - name: Package
+        if: env.SKIP != 'yes'
+        run: |
+          mkdir -p dist && chmod a+rwx dist
+          docker run --rm -v "$RUNNER_TEMP/rattle:/work/rattle" -v "$PWD/dist:/work/dist" rattle-dev bash -c \
+            'git config --global --add safe.directory /work/rattle && package-antt /work/rattle /work/dist'
+
+      - name: Test the package on a clean system
+        if: env.SKIP != 'yes'
+        run: |
+          docker run --rm -v "$PWD:/repo:ro" -v "$RUNNER_TEMP/rattle/antt/docs/primer:/primer:ro" debian:trixie-slim sh -c '
+            set -e
+            HOME=/root ANTT_TARBALL=$(ls /repo/dist/antt-*.tar.gz) sh /repo/install-antt.sh
+            export ANTT_CACHE_DIR=$(mktemp -d)
+            cp -r /primer /tmp/primer
+            printf "{\"name\": \"toy\", \"mounts\": {\"std\": \"/root/.local/share/antt/lib\"}}" > /tmp/primer/antt-project.json
+            cd /tmp/primer
+            for f in Toy Snippets Cubes; do /root/.local/bin/antt check src/$f.antt; done
+            if /root/.local/bin/antt check src/Holes.antt; then echo "Holes.antt has holes, and was accepted"; exit 1; fi
+            echo "The checker accepts the finished files and refuses the one with holes."'
+
+      - name: Attest
+        if: env.SKIP != 'yes'
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: dist/antt-*.tar.gz
+
+      - name: Release
+        if: env.SKIP != 'yes'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          file=$(basename dist/antt-*.tar.gz)
+          sum=$(cut -d ' ' -f 1 dist/$file.sha256)
+          cat > notes.md <<EOF
+          AnTT's checker (\`antt\`), its slow kernel (\`antt-core\`) and its standard library, built from
+          [anthropics/rattle@${COMMIT:0:9}](https://github.com/anthropics/rattle/commit/$COMMIT) in
+          [this workflow run]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID).
+          Static binaries for any x86-64 Linux. **Unofficial**: not made or endorsed by Anthropic. AnTT is a research preview, and not security audited.
+
+          ## Install
+
+          \`\`\`sh
+          curl -fsSL https://raw.githubusercontent.com/$GITHUB_REPOSITORY/main/install-antt.sh | sh
+          \`\`\`
+
+          The script checks the SHA-256 before it installs anything. To check by hand:
+
+          \`\`\`sh
+          echo "$sum  $file" | sha256sum -c
+          gh attestation verify $file -R $GITHUB_REPOSITORY   # proves that this workflow built it
+          \`\`\`
+
+          It was built as Rattle's bootstrap builds antt (\`build_antt\` in \`rattle/bootstrap/steps.sh\`): for musl,
+          with the bootstrap's allocator in place of mimalloc. Before release, a clean Debian system installed it
+          and checked AnTT's primer with a fresh cache: the finished files are accepted and the one with holes is refused.
+          EOF
+          sed -i 's/^          //' notes.md
+          gh release create "$TAG" dist/* --title "antt ${COMMIT:0:9}" --notes-file notes.md

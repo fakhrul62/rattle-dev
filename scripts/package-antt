@@ -1,0 +1,94 @@
+#!/bin/bash
+# Packs the antt and antt-core that build-antt made, with AnTT's standard library and every license that
+# the binaries and the library carry, into OUTDIR/antt-SHORTSHA-x86_64-linux-musl.tar.gz and its .sha256.
+#   package-antt CHECKOUT OUTDIR
+set -euo pipefail
+checkout=$(realpath "${1:?usage: package-antt CHECKOUT OUTDIR}")
+mkdir -p "${2:?usage: package-antt CHECKOUT OUTDIR}"
+out=$(realpath "$2")
+commit=$(git -C "$checkout" rev-parse HEAD)
+short=${commit:0:9}
+name=antt-$short-x86_64-linux-musl
+release=$checkout/rattle/build/cargo/x86_64-unknown-linux-musl/release
+stage=$(mktemp -d)/$name
+mkdir -p "$stage/bin" "$stage/licenses"
+
+install -m 755 "$release/antt" "$release/antt-core" "$stage/bin/"
+# The library has links into third_party/, so copy what they point to.
+cp -rL "$checkout/antt/lib" "$stage/lib"
+
+cp "$checkout/antt/LICENSE" "$stage/LICENSE"
+cp "$checkout/antt/NOTICE.md" "$stage/NOTICE.md"
+cp "$checkout/NOTICE" "$stage/licenses/NOTICE-rattle"
+# The library transcribes statements from other projects, whose licenses lie under third_party/.
+(cd "$checkout/antt/third_party" && find -L . -maxdepth 2 -type f \( -iname 'LICENSE*' -o -iname 'COPYING*' -o -iname 'COPYRIGHT*' -o -iname 'NOTICE*' \) |
+  while read -r f; do install -D -m 644 "$f" "$stage/licenses/third_party/$f"; done)
+# Statically linked: musl's C library, and libunwind from Rust's musl target.
+cp "$checkout/rattle/bootstrap/LICENSE-MUSL" "$checkout/rattle/bootstrap/LICENSE-LIBUNWIND" "$stage/licenses/"
+
+# The crates in the two binaries, with their license files.
+(cd "$checkout/antt" && cargo metadata --format-version 1 --locked --filter-platform x86_64-unknown-linux-musl \
+    --config "resolver.lockfile-path='$checkout/rattle/build/cargo/antt/Cargo.lock'" \
+    --config "patch.crates-io.mimalloc.path='$checkout/rattle/bootstrap/image/for-antt'" > /tmp/antt-metadata.json
+ cargo tree --locked --target x86_64-unknown-linux-musl -e normal --prefix none -p antt -p antt-core \
+    --config "resolver.lockfile-path='$checkout/rattle/build/cargo/antt/Cargo.lock'" \
+    --config "patch.crates-io.mimalloc.path='$checkout/rattle/bootstrap/image/for-antt'" |
+    awk '{ print $1 " " $2 }' | sort -u > /tmp/antt-crates.txt)
+python3 - "$stage/licenses" <<'PY'
+import json, os, shutil, sys, glob
+dest = sys.argv[1]
+meta = json.load(open('/tmp/antt-metadata.json'))
+used = {tuple(line.split()) for line in open('/tmp/antt-crates.txt') if line.strip()}
+rows = []
+for p in meta['packages']:
+    if p['source'] is None or (p['name'], 'v' + p['version']) not in used:
+        continue
+    folder = os.path.dirname(p['manifest_path'])
+    files = sorted(f for f in glob.glob(os.path.join(folder, '*'))
+                   if os.path.basename(f).upper().startswith(('LICENSE', 'COPYING', 'NOTICE', 'COPYRIGHT')))
+    target = os.path.join(dest, 'crates', f"{p['name']}-{p['version']}")
+    os.makedirs(target, exist_ok=True)
+    for f in files:
+        shutil.copy(f, target)
+    rows.append((p['name'], p['version'], p.get('license') or '?', len(files)))
+with open(os.path.join(dest, 'CRATES.md'), 'w') as out:
+    out.write('# Crates in antt and antt-core\n\nThird-party crates that the two binaries link. Their license files are in `crates/`.\n\n')
+    out.write('| Crate | Version | License |\n|---|---|---|\n')
+    for name, version, lic, n in sorted(rows):
+        out.write(f'| {name} | {version} | {lic} |\n')
+missing = [r for r in rows if r[3] == 0]
+print(f'{len(rows)} third-party crates; {len(missing)} without a license file in their package: {[m[0] for m in missing]}')
+PY
+
+cat > "$stage/README.md" <<README
+# antt $short (unofficial build)
+
+AnTT, the proof assistant of [Rattle](https://github.com/anthropics/rattle), built from commit
+[\`$short\`](https://github.com/anthropics/rattle/commit/$commit) by [rattle-dev](https://github.com/fakhrul62/rattle-dev).
+Unofficial: not made or endorsed by Anthropic. AnTT is a research preview, and not security audited.
+
+- \`bin/antt\`: checks files and projects (\`antt check\`), answers questions (\`antt info\`), and runs the language server (\`antt lsp\`).
+- \`bin/antt-core\`: rechecks what \`antt check\` wrote with AnTT's slow kernel, which has its own proof. See AnTT's README, "Trusted base".
+- \`lib/\`: the standard library, \`std\`.
+
+Both binaries are static, for any x86-64 Linux. They were built as Rattle's bootstrap builds antt
+(\`rattle/bootstrap/steps.sh\`, \`build_antt\`): for musl, with the bootstrap's allocator in place of mimalloc.
+
+## Use
+
+A project names the library in its \`antt-project.json\`:
+
+    {"name": "mine", "mounts": {"std": "/path/to/antt/lib"}}
+
+The install script prints that path. Then \`antt check src\`. Start with AnTT's primer: https://github.com/anthropics/rattle/blob/main/antt/docs/primer.md
+
+## Licenses
+
+AnTT is Apache 2.0 (\`LICENSE\`, \`NOTICE.md\`). \`licenses/\` holds the licenses of the work that the library
+transcribes (\`third_party/\`), of musl and libunwind, which are linked in, and of each crate (\`CRATES.md\`).
+README
+
+tar -C "$(dirname "$stage")" --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$(git -C "$checkout" log -1 --format=%ct)" \
+  -czf "$out/$name.tar.gz" "$name"
+(cd "$out" && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256")
+cat "$out/$name.tar.gz.sha256"
