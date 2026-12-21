@@ -126,7 +126,9 @@ jobs:
         run: |
           docker run --rm -v "$RUNNER_TEMP/src:/home/rattle/src" -v "$RUNNER_TEMP/registry:/home/rattle/.cargo/registry" \
             rattle-dev bash -c 'git config --global --add safe.directory /home/rattle/src/rattle && rattle-release --dry-run'
-          cp "$RUNNER_TEMP/src/bootstrap-ci.log" "$RUNNER_TEMP/src/release/"
+          # The container's user owns the release folder, so copy into it as root.
+          sudo cp "$RUNNER_TEMP/src/bootstrap-ci.log" "$RUNNER_TEMP/src/release/"
+          sudo chmod -R a+rX "$RUNNER_TEMP/src/release"
 
       - name: Upload the compiler
         if: steps.build.outputs.finished == 'yes'
